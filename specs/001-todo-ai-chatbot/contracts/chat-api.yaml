@@ -1,0 +1,313 @@
+openapi: 3.0.3
+info:
+  title: Todo AI Chat API
+  description: AI-powered chat interface for managing todos via natural language
+  version: 1.0.0
+  contact:
+    name: Hackathon II Team
+
+servers:
+  - url: http://localhost:8000/api/v1
+    description: Development server
+  - url: https://api.todo.example.com/api/v1
+    description: Production server
+
+security:
+  - BearerAuth: []
+
+paths:
+  /chat:
+    post:
+      summary: Send chat message
+      description: |
+        Send a user message and receive an AI assistant response.
+        The assistant uses MCP tools to perform todo operations.
+
+        **Stateless Design**: Server loads conversation history from database on each request.
+
+        **Rate Limiting**: 60 requests per minute per user.
+      operationId: sendChatMessage
+      tags:
+        - Chat
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChatRequest'
+            examples:
+              newConversation:
+                summary: Start new conversation
+                value:
+                  message: "Add a task to buy groceries"
+                  conversation_id: null
+              resumeConversation:
+                summary: Continue existing conversation
+                value:
+                  message: "What are my tasks?"
+                  conversation_id: "550e8400-e29b-41d4-a716-446655440000"
+      responses:
+        '200':
+          description: Successful response with assistant reply
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChatResponse'
+              examples:
+                taskCreated:
+                  summary: Task creation confirmed
+                  value:
+                    conversation_id: "550e8400-e29b-41d4-a716-446655440000"
+                    response: "I've added 'buy groceries' to your todo list."
+                    tool_calls:
+                      - tool: "add_task"
+                        parameters:
+                          user_id: "user_123"
+                          title: "buy groceries"
+                          description: null
+                        result:
+                          success: true
+                          task_id: "660e8400-e29b-41d4-a716-446655440001"
+                          title: "buy groceries"
+                    created_at: "2026-02-05T19:45:00Z"
+                taskListed:
+                  summary: Tasks listed
+                  value:
+                    conversation_id: "550e8400-e29b-41d4-a716-446655440000"
+                    response: "You have 2 tasks:\n• buy groceries (incomplete)\n• call dentist (incomplete)"
+                    tool_calls:
+                      - tool: "list_tasks"
+                        parameters:
+                          user_id: "user_123"
+                          status: "incomplete"
+                        result:
+                          success: true
+                          tasks:
+                            - id: "660e8400-e29b-41d4-a716-446655440001"
+                              title: "buy groceries"
+                              completed: false
+                            - id: "660e8400-e29b-41d4-a716-446655440002"
+                              title: "call dentist"
+                              completed: false
+                    created_at: "2026-02-05T19:46:00Z"
+        '400':
+          description: Invalid request (validation error)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                emptyMessage:
+                  summary: Empty message
+                  value:
+                    error: "validation_error"
+                    message: "Message cannot be empty"
+                    details:
+                      message: "String must contain at least 1 character"
+                messageTooLong:
+                  summary: Message too long
+                  value:
+                    error: "validation_error"
+                    message: "Message exceeds maximum length"
+                    details:
+                      message: "String must contain at most 5000 characters"
+                invalidConversationId:
+                  summary: Invalid UUID format
+                  value:
+                    error: "validation_error"
+                    message: "Invalid conversation_id format"
+                    details:
+                      conversation_id: "Must be valid UUID"
+        '401':
+          description: Unauthorized (invalid or missing JWT)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                missingToken:
+                  summary: Missing authorization header
+                  value:
+                    error: "unauthorized"
+                    message: "Authorization header required"
+                invalidToken:
+                  summary: Invalid JWT token
+                  value:
+                    error: "unauthorized"
+                    message: "Invalid or expired JWT token"
+        '404':
+          description: Conversation not found or does not belong to user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error: "conversation_not_found"
+                message: "Conversation not found"
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RateLimitError'
+              example:
+                error: "rate_limit_exceeded"
+                message: "Too many requests. Please try again in 30 seconds."
+                retry_after: 30
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                agentError:
+                  summary: AI agent execution failed
+                  value:
+                    error: "internal_error"
+                    message: "An unexpected error occurred. Please try again."
+                databaseError:
+                  summary: Database connection failed
+                  value:
+                    error: "internal_error"
+                    message: "Service temporarily unavailable. Please try again."
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        JWT token from Better Auth (Phase II).
+        Token must contain 'sub' claim with user_id.
+
+  schemas:
+    ChatRequest:
+      type: object
+      required:
+        - message
+      properties:
+        message:
+          type: string
+          minLength: 1
+          maxLength: 5000
+          description: User's message in natural language
+          example: "Add a task to buy groceries"
+        conversation_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: |
+            UUID of existing conversation to continue.
+            Omit or set to null to start a new conversation.
+          example: "550e8400-e29b-41d4-a716-446655440000"
+
+    ChatResponse:
+      type: object
+      required:
+        - conversation_id
+        - response
+        - created_at
+      properties:
+        conversation_id:
+          type: string
+          format: uuid
+          description: UUID of the conversation (new or existing)
+          example: "550e8400-e29b-41d4-a716-446655440000"
+        response:
+          type: string
+          description: AI assistant's reply in natural language
+          example: "I've added 'buy groceries' to your todo list."
+        tool_calls:
+          type: array
+          nullable: true
+          description: |
+            Array of MCP tool calls made by assistant (for debugging).
+            Omitted or null if no tools were called.
+          items:
+            $ref: '#/components/schemas/ToolCall'
+        created_at:
+          type: string
+          format: date-time
+          description: ISO 8601 timestamp when response was created
+          example: "2026-02-05T19:45:00Z"
+
+    ToolCall:
+      type: object
+      required:
+        - tool
+        - parameters
+        - result
+      properties:
+        tool:
+          type: string
+          description: Name of the MCP tool that was called
+          enum:
+            - add_task
+            - list_tasks
+            - update_task
+            - complete_task
+            - delete_task
+          example: "add_task"
+        parameters:
+          type: object
+          description: Parameters passed to the tool
+          example:
+            user_id: "user_123"
+            title: "buy groceries"
+            description: null
+        result:
+          type: object
+          description: Result returned by the tool
+          example:
+            success: true
+            task_id: "660e8400-e29b-41d4-a716-446655440001"
+            title: "buy groceries"
+
+    ErrorResponse:
+      type: object
+      required:
+        - error
+        - message
+      properties:
+        error:
+          type: string
+          description: Machine-readable error code
+          enum:
+            - validation_error
+            - unauthorized
+            - conversation_not_found
+            - rate_limit_exceeded
+            - internal_error
+          example: "validation_error"
+        message:
+          type: string
+          description: Human-readable error message
+          example: "Message cannot be empty"
+        details:
+          type: object
+          nullable: true
+          description: Field-specific validation errors (for validation_error only)
+          additionalProperties:
+            type: string
+          example:
+            message: "String must contain at least 1 character"
+
+    RateLimitError:
+      allOf:
+        - $ref: '#/components/schemas/ErrorResponse'
+        - type: object
+          required:
+            - retry_after
+          properties:
+            retry_after:
+              type: integer
+              description: Number of seconds to wait before retrying
+              example: 30
+
+tags:
+  - name: Chat
+    description: AI-powered chat operations for todo management
